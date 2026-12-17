@@ -8,7 +8,7 @@
 
 <p>
   <img src="https://img.shields.io/badge/Windows-10%2F11_x64-1C1917?style=flat-square" alt="Windows" />
-  <img src="https://img.shields.io/badge/GPU-NVIDIA_CUDA-1C1917?style=flat-square" alt="NVIDIA CUDA" />
+  <img src="https://img.shields.io/badge/GPU-AMD_ROCm_%7C_NVIDIA_CUDA-1C1917?style=flat-square" alt="AMD ROCm & NVIDIA CUDA" />
   <img src="https://img.shields.io/badge/Engine-GPT--SoVITS_v5-1C1917?style=flat-square" alt="GPT-SoVITS v5" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-1C1917?style=flat-square" alt="MIT License" /></a>
 </p>
@@ -28,7 +28,7 @@
 
 </div>
 
-基于 `GPT-SoVITS v5` 的桌面配音工作台与命令行工具。预设默认配音音色，无需配置 Python 环境，在本地 NVIDIA 显卡即可离线合成语音并同步生成 `.srt` 字幕。
+基于 `GPT-SoVITS v5` 的桌面配音工作台与命令行工具。预设默认配音音色，支持 **AMD ROCm（Radeon 独显与锐龙核显如 Radeon 880M/890M/8060S）** 与 **NVIDIA CUDA** 显卡，在本地即可离线合成语音并同步生成 `.srt` 字幕。
 
 ## 界面预览
 
@@ -49,7 +49,7 @@
 - **自然断句，告别标签**：直接使用中文/英文常规标点与换行控制换气停顿，长段或无标点文稿自动分段合成。
 - **配音字幕同步导出**：支持同步生成时间轴对齐的 `.srt` 字幕，自带静音修剪与响度均衡，导出即可导入剪辑。
 - **工作台即时试听**：支持 `0.10x – 3.00x` 连续调速、进度条拖拽试听，并自动保留最近 50 条历史归档以便回放与另存。
-- **一键部署引擎**：自动识别 RTX 50 系或通用 NVIDIA 显卡并匹配整合包，内置多源测速与断点续传，日常推理完全离线。
+- **一键部署引擎**：自动识别 **AMD Radeon / 锐龙核显（ROCm 7.2.1）**、NVIDIA RTX 50 系或通用 NVIDIA 显卡并匹配对应部署方案，内置多源测速与断点续传，日常推理完全离线。
 - **支持脚本批处理**：提供 `synth` / `batch` / `engine` 无头命令行接口，适合自动化流水线与批量切分导出清单。
 
 ## 快速开始
@@ -89,8 +89,8 @@
 | 项目 | 要求 |
 | --- | --- |
 | 操作系统 | Windows 10 / 11（64 位） |
-| 显卡 | NVIDIA GPU（推荐显存 ≥ 6 GB；支持 RTX 50 系与通用 N 卡整合包） |
-| 磁盘空间 | 建议预留 36–40 GiB（引擎下载与解压所需空间） |
+| 显卡 | AMD Radeon RX 7000/9000 独显或锐龙 AI 核显（Radeon 880M/890M/8060S，ROCm 7.2.1，需 Python 3.12 与支持 HIP 的 AMD 驱动）；或 NVIDIA GPU（推荐显存 ≥ 6 GB，支持 RTX 50 系与通用 N 卡） |
+| 磁盘空间 | AMD ROCm 部署建议预留 18–22 GiB；NVIDIA 整合包建议预留 36–40 GiB |
 | 网络 | 仅首次安装引擎需联网，日常合成完全离线 |
 
 ## 命令行用法
@@ -113,7 +113,7 @@ python -m mambotts engine install --gpu auto
 
 - **通用参数**（`synth` / `batch`）：`--speed`、`--srt`、`--no-trim`、`--no-normalize`、`--no-cache`、`--api-url`、`--auto-start-engine`、`--json`
 - **`batch` 参数**：`--out-dir <目录>`、`--manifest [路径]`（默认写入 `<out-dir>\manifest.json`）
-- **`engine install`**：`--gpu {auto,nvidia50,general}`（默认 `auto` 自动探测显卡）
+- **`engine install`**：`--gpu {auto,amd_rocm,nvidia50,general}`（默认 `auto` 自动探测 NVIDIA / AMD ROCm 显卡）
 - **退出码**：`0` 成功 · `1` 运行错误 · `2` 参数错误 · `3` 引擎离线
 
 ## 常见问题
@@ -122,7 +122,7 @@ python -m mambotts engine install --gpu auto
 在安装向导页点击「复制链接」，使用浏览器或下载工具下载 `.7z` 整合包后放入根目录 `engine_temp/`，重新点击「开始下载并安装」即可自动校验并跳过下载。如需自定义下载源，可在根目录 `mirrors.txt` 按 `{file}` 模板添加镜像地址。
 
 **Q：合成中断或提示 `Response ended prematurely` 如何排查？**  
-通常源于单句过长或显存不足（CUDA OOM）。可点击界面右下角「日志文件」打开 `engine.log` 查看详细报错，适当增加标点分段或重启引擎后重试。
+通常源于单句过长或显存不足（CUDA/ROCm OOM）。可点击界面右下角「日志文件」打开 `engine.log` 查看详细报错，适当增加标点分段或重启引擎后重试。
 
 **Q：如何连接自建引擎或清理占用的 9880 端口进程？**  
 右上角「设置」中可修改引擎 API 地址（对应 `config.json` 的 `api_url`，默认 `http://127.0.0.1:9880`）。窗口关闭时会自动停止由其启动的引擎；通过 `engine start` 启动的后台进程可执行 `python -m mambotts engine stop` 清理。

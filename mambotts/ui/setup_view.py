@@ -214,8 +214,8 @@ class _GuideDialog(ThemedDialog):
         iw_layout.setContentsMargins(SP_MD, SP_MD, SP_MD, SP_MD)
         iw_layout.setSpacing(SP_SM)
         for line in (
-            "1. 整合包（GPT-SoVITS v5 · 20261005）会下载至项目根目录 engine_temp/，自动校验 SHA-256 后解压至 GPT-SoVITS/。",
-            "2. 如浏览器或迅雷下载更快，可点击线路旁「复制链接」，将 .7z 放入 engine_temp/ 再点「开始下载并安装」即可自动跳过下载。",
+            "1. NVIDIA 显卡将下载 GPT-SoVITS v5（20261005）整合包至 engine_temp/ 并校验 SHA-256 解压至 GPT-SoVITS/；AMD 显卡 / 锐龙核显将自动部署 ROCm 7.2.1 原生 Windows 环境（需 Python 3.12 与支持 HIP 的 AMD 驱动）。",
+            "2. 如浏览器或迅雷下载更快，可点击线路旁「复制链接」，将压缩包放入 engine_temp/ 再点「开始下载并安装」即可自动跳过下载。",
         ):
             lbl = QLabel(line)
             lbl.setObjectName("SetupBullet")
@@ -371,12 +371,12 @@ class _GpuOptionCard(QFrame):
         super().__init__(parent)
         self.key = key
         self.radio = radio
-        self._icon_name = "gpu-chip" if key == "nvidia50" else "gpu-card"
+        self._icon_name = "gpu-chip" if key in ("nvidia50", "amd_rocm") else "gpu-card"
         self._detected = detected
         self.setCursor(Qt.PointingHandCursor)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(20, 18, 20, 18)
+        layout.setContentsMargins(16, 16, 16, 16)
         layout.setSpacing(SP_SM)
 
         top = QHBoxLayout()
@@ -519,8 +519,8 @@ class EmbeddedSetupView(QWidget):
         col.addSpacing(SP_XS)
 
         sub = QLabel(
-            "下载官方 GPT-SoVITS v5（20261005）推理整合包至本地并校验曼波音色文件；"
-            "若 engine_temp/ 已有断点包将自动校验续传。"
+            "下载并部署 GPT-SoVITS v5 推理引擎（支持 AMD ROCm 7.2.1 独显/锐龙核显与 NVIDIA CUDA 显卡）"
+            "并校验曼波音色文件；若 engine_temp/ 已有断点包将自动校验续传。"
         )
         sub.setObjectName("SetupSubtitle")
         sub.setWordWrap(True)
@@ -612,14 +612,21 @@ class EmbeddedSetupView(QWidget):
             self._gpu_group.addButton(radio)
 
             size_bytes = int(pkg.get("size_bytes", 0) or 0)
-            size_gib = float(size_bytes) / _GiB
-            need_gib = (float(size_bytes) * DISK_SPACE_FACTOR) / _GiB
-            arch = (
-                "适配 Blackwell 架构 (CUDA 12.8)"
-                if key == "nvidia50"
-                else "适配 GTX 10 至 RTX 40 系常规显卡"
+            extra_bytes = int(pkg.get("extra_download_bytes", 0) or 0)
+            total_dl_gib = float(size_bytes + extra_bytes) / _GiB
+            need_bytes, _matched = estimate_disk_requirement(pkg, base_dir=self._base_dir)
+            need_gib = (
+                float(need_bytes) / _GiB
+                if pkg.get("install_mode") == "rocm"
+                else (float(size_bytes) * DISK_SPACE_FACTOR) / _GiB
             )
-            desc = f"{arch}\n安装包 {size_gib:.1f} GiB · 预留空间约 {need_gib:.0f} GiB"
+            if key == "amd_rocm":
+                arch = "适配 AMD Radeon 独显 / 锐龙核显 (ROCm 7.2.1 · Python 3.12)"
+            elif key == "nvidia50":
+                arch = "适配 Blackwell 架构 (CUDA 12.8)"
+            else:
+                arch = "适配 GTX 10 至 RTX 40 系常规显卡"
+            desc = f"{arch}\n下载约 {total_dl_gib:.1f} GiB · 预留空间约 {need_gib:.0f} GiB"
             opt_card = _GpuOptionCard(
                 key=key,
                 title=pkg["label"],
@@ -634,7 +641,7 @@ class EmbeddedSetupView(QWidget):
 
         if self._gpu_detected is None:
             no_gpu = QLabel(
-                "未检测到 NVIDIA 显卡或驱动：已默认选用「其他显卡 (NVIDIA RTX 30/40 系等)」，如安装有 RTX 50 系列可手动切换。"
+                "未检测到 NVIDIA 或 AMD 显卡驱动：已默认选用「其他显卡 (NVIDIA RTX 30/40 系等)」，如使用 AMD 核显/独显或 RTX 50 系列可手动切换。"
             )
             no_gpu.setObjectName("SetupBullet")
             no_gpu.setWordWrap(True)
@@ -1223,10 +1230,10 @@ class EmbeddedSetupView(QWidget):
             self._log_pct_pill.setVisible(show_progress)
 
     def _ask_continue_without_nvidia(self) -> bool:
-        dlg = ThemedDialog(self, title="未检测到 NVIDIA 显卡", width=420)
+        dlg = ThemedDialog(self, title="未检测到可用 GPU", width=420)
         msg = QLabel(
-            "未检测到 NVIDIA 显卡或驱动，GPT-SoVITS 本地引擎通常需要 NVIDIA GPU（CUDA）运行。\n\n"
-            "已为您默认选择兼容性更好的「其他显卡 (NVIDIA RTX 30/40 系等)」。如果本机实际安装有 RTX 50 系列显卡，也可以先返回手动切换。"
+            "未自动检测到 NVIDIA（CUDA）或 AMD（ROCm）显卡驱动，GPT-SoVITS 本地引擎建议使用独立显卡或支持 ROCm 的锐龙核显运行。\n\n"
+            "已为您默认选择兼容性更好的「其他显卡 (NVIDIA RTX 30/40 系等)」。如本机使用 AMD Radeon / 锐龙核显（ROCm）或 RTX 50 系列显卡，也可以先返回手动切换。"
         )
         msg.setObjectName("MutedBody")
         msg.setWordWrap(True)

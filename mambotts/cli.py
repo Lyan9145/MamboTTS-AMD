@@ -354,19 +354,28 @@ def _cmd_batch(args) -> int:
 # ---------------------------------------------------------------------------
 
 def _cmd_engine_status(args) -> int:
-    from mambotts.infra.engine_mgr import is_engine_installed
+    from mambotts.infra.engine_mgr import detect_engine_backend, is_engine_installed
 
     args.api_url = _normalize_api_url_arg(args.api_url)
     _voice_repo, gsv_client, _supervisor = _make_clients(args.api_url)
     api_url = args.api_url or DEFAULT_API_URL
     installed = is_engine_installed()
     running = gsv_client.is_api_running()
-    payload = {"installed": bool(installed), "running": bool(running), "api_url": api_url}
+    backend = detect_engine_backend() if installed else ""
+    payload = {
+        "installed": bool(installed),
+        "running": bool(running),
+        "api_url": api_url,
+    }
     if args.json:
         print(json.dumps(payload, ensure_ascii=False, indent=2))
     else:
         state = "在线" if running else "离线"
-        readiness = "已安装" if installed else "未安装"
+        if installed:
+            backend_tag = f" ({backend.upper()})" if backend else ""
+            readiness = f"已安装{backend_tag}"
+        else:
+            readiness = "未安装"
         print(f"引擎{state} ({api_url}); 引擎包{readiness}。")
     return EXIT_OK if running else EXIT_ENGINE_OFFLINE
 
@@ -620,8 +629,12 @@ def _build_parser() -> _ArgumentParser:
     p_stop.set_defaults(func=_cmd_engine_stop)
 
     p_install = engine_sub.add_parser("install", help="下载并安装 GPT-SoVITS 引擎包")
-    p_install.add_argument("--gpu", choices=["auto", "nvidia50", "general"], default="auto",
-                           help="GPU 包类型（auto 为自动探测）")
+    p_install.add_argument(
+        "--gpu",
+        choices=["auto", "amd_rocm", "nvidia50", "general"],
+        default="auto",
+        help="GPU 包类型（auto 自动探测 NVIDIA / AMD ROCm，支持 amd_rocm / nvidia50 / general）",
+    )
     p_install.set_defaults(func=_cmd_engine_install)
 
     return parser

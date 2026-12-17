@@ -84,6 +84,13 @@ def _classify_disconnect_reason(project_dir: str) -> str:
             "引擎触发文本编码长度上限（BERT 512 token），"
             "请增加标点断句或缩短单段文本长度后重试（详情见 engine.log）。"
         )
+    if any(k in tail for k in ("hip error", "hiperror", "miopen", "rocm")) or (
+        "out of memory" in tail and ("hip" in tail or "rocm" in tail or "amd" in tail)
+    ):
+        return (
+            "引擎推理时显存不足（ROCm OOM）或 AMD 显卡/HIP 驱动异常，"
+            "建议关闭其他占用显存的程序、缩短文案后重试（详情见 engine.log）。"
+        )
     if "out of memory" in tail or "cuda error" in tail:
         return (
             "引擎推理时显存不足（CUDA OOM）或显卡驱动异常，"

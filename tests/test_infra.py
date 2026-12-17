@@ -669,8 +669,12 @@ class TestGPUPackages(unittest.TestCase):
 
     def test_packages_have_size_and_sha256(self):
         for key, pkg in GPU_PACKAGES.items():
-            self.assertTrue(pkg["file"].endswith(".7z"), key)
-            self.assertGreater(pkg["size_bytes"], 1024 ** 3, key)
+            if pkg.get("install_mode") == "rocm":
+                self.assertTrue(pkg["file"].endswith(".zip"), key)
+                self.assertGreater(pkg["size_bytes"], 500 * 1024 ** 2, key)
+            else:
+                self.assertTrue(pkg["file"].endswith(".7z"), key)
+                self.assertGreater(pkg["size_bytes"], 1024 ** 3, key)
             self.assertRegex(pkg["sha256"], r"^[0-9a-f]{64}$", key)
 
 
@@ -763,11 +767,16 @@ class TestV5InstallerAndInfraFixes(unittest.TestCase):
             estimate_disk_requirement,
         )
 
+        self.assertIn("amd_rocm", GPU_PACKAGES)
         self.assertIn("nvidia50", GPU_PACKAGES)
         self.assertIn("general", GPU_PACKAGES)
         for key, pkg in GPU_PACKAGES.items():
-            self.assertIn("20261005", pkg["file"], key)
-            self.assertGreater(pkg["size_bytes"], 9 * 1024 ** 3, key)
+            if pkg.get("install_mode") == "rocm":
+                self.assertTrue(pkg["file"].endswith(".zip"), key)
+                self.assertGreater(pkg["size_bytes"], 500 * 1024 ** 2, key)
+            else:
+                self.assertIn("20261005", pkg["file"], key)
+                self.assertGreater(pkg["size_bytes"], 9 * 1024 ** 3, key)
             self.assertEqual(len(pkg["sha256"]), 64, key)
             with tempfile.TemporaryDirectory(prefix="mambotts_src_") as tmp:
                 with open(os.path.join(tmp, "mirrors.txt"), "w", encoding="utf-8") as fh:
@@ -779,9 +788,12 @@ class TestV5InstallerAndInfraFixes(unittest.TestCase):
                     self.assertNotIn("baidu", src["url"].lower())
                 req_empty, matched_empty = estimate_disk_requirement(pkg, base_dir=tmp)
                 self.assertEqual(matched_empty, 0)
-                self.assertGreaterEqual(
-                    req_empty, int(pkg["size_bytes"] * DISK_SPACE_FACTOR)
-                )
+                if pkg.get("install_mode") == "rocm":
+                    self.assertGreater(req_empty, int(pkg["size_bytes"] * 2))
+                else:
+                    self.assertGreaterEqual(
+                        req_empty, int(pkg["size_bytes"] * DISK_SPACE_FACTOR)
+                    )
 
     def test_probe_source_metrics_rejects_html_and_measures_binary(self):
         from unittest import mock
@@ -2003,6 +2015,281 @@ class TestAuditInfraRegressions(unittest.TestCase):
             self.assertTrue(os.path.isfile(pkg_path))
             with open(os.path.join(gsv_dir, "api.py"), "r", encoding="utf-8") as fh:
                 self.assertEqual(fh.read(), "# new\n")
+
+
+class TestAmdRocmSupport(unittest.TestCase):
+    """Unit tests for AMD ROCm detection, requirements filtering, venv layout, and OOM diagnostics."""
+
+    def test_detect_gpu_type_falls_back_to_amd_rocm(self):
+        from unittest import mock
+        from mambotts.infra import installer
+
+        with (
+            mock.patch("mambotts.infra.installer.subprocess.check_output", side_effect=FileNotFoundError),
+            mock.patch(
+                "mambotts.infra.installer.detect_amd_gpu_info",
+                return_value={
+                    "name": "AMD Radeon(TM) 880M Graphics",
+                    "driver": "32.0.22042.44001",
+                    "gfx_target": "gfx1150",
+                    "hip_runtime": "hip7",
+                },
+            ),
+        ):
+            self.assertEqual(installer.detect_gpu_type(), "amd_rocm")
+
+        self.assertEqual(
+            installer._infer_amd_gfx_target("AMD Radeon(TM) 880M Graphics", "PCI\\VEN_1002&DEV_150E"),
+            "gfx1150",
+        )
+        self.assertEqual(
+            installer._infer_amd_gfx_target("AMD Radeon RX 9070 XT"),
+            "gfx1201",
+        )
+
+    def test_filter_rocm_requirements_replaces_cuda_deps(self):
+        from mambotts.infra.installer import _filter_rocm_requirements
+
+        with tempfile.TemporaryDirectory(prefix="mambo_rocm_req_") as tmp:
+            src = os.path.join(tmp, "requirements.txt")
+            dst = os.path.join(tmp, "requirements_rocm.txt")
+            with open(src, "w", encoding="utf-8") as fh:
+                fh.write(
+                    "--no-binary=opencc\n"
+                    "numpy<2.0\n"
+                    "torch>=2.0\n"
+                    "torchaudio\n"
+                    "onnxruntime-gpu; platform_machine == 'AMD64'\n"
+                    "opencc\n"
+                    "fastapi>=0.115.2\n"
+                )
+            _filter_rocm_requirements(src, dst)
+            with open(dst, "r", encoding="utf-8") as fh:
+                lines = [x.strip() for x in fh if x.strip()]
+            self.assertNotIn("--no-binary=opencc", lines)
+            self.assertFalse(any(x.startswith("torch") for x in lines))
+            self.assertFalse(any(x.startswith("onnxruntime-gpu") for x in lines))
+            self.assertIn("onnxruntime", lines)
+            self.assertIn("opencc-python-reimplemented", lines)
+            self.assertIn("soundfile", lines)
+
+    def test_patch_rocm_gsv_compat_patches_distrib_and_api_idempotently(self):
+        from mambotts.infra.installer import _patch_rocm_gsv_compat
+
+        with tempfile.TemporaryDirectory(prefix="mambo_rocm_patch_") as tmp:
+            mod_dir = os.path.join(tmp, "GPT_SoVITS", "module")
+            os.makedirs(mod_dir, exist_ok=True)
+            distrib_path = os.path.join(mod_dir, "distrib.py")
+            with open(distrib_path, "w", encoding="utf-8") as fh:
+                fh.write(
+                    "import torch\n\n\n"
+                    "def rank():\n"
+                    "    if torch.distributed.is_initialized():\n"
+                    "        return torch.distributed.get_rank()\n"
+                    "    else:\n"
+                    "        return 0\n\n\n"
+                    "def world_size():\n"
+                    "    if torch.distributed.is_initialized():\n"
+                    "        return torch.distributed.get_world_size()\n"
+                    "    else:\n"
+                    "        return 1\n\n\n"
+                    "def is_distributed():\n"
+                    "    return world_size() > 1\n\n\n"
+                    "def all_reduce(tensor: torch.Tensor, op=torch.distributed.ReduceOp.SUM):\n"
+                    "    if is_distributed():\n"
+                    "        return torch.distributed.all_reduce(tensor, op)\n"
+                )
+            api_path = os.path.join(tmp, "api.py")
+            with open(api_path, "w", encoding="utf-8") as fh:
+                fh.write("import torch\nimport torchaudio\nprint('ok')\n")
+
+            _patch_rocm_gsv_compat(tmp)
+            _patch_rocm_gsv_compat(tmp)  # idempotent
+
+            with open(distrib_path, "r", encoding="utf-8") as fh:
+                d_txt = fh.read()
+            self.assertIn("_REDUCE_SUM", d_txt)
+            self.assertEqual(d_txt.count("_REDUCE_SUM"), 2)
+            self.assertIn("torch.distributed.is_available()", d_txt)
+
+            with open(api_path, "r", encoding="utf-8") as fh:
+                a_txt = fh.read()
+            self.assertEqual(a_txt.count("def _mambo_patch_torchaudio_load"), 1)
+            self.assertIn("soundfile", a_txt)
+
+    def test_engine_paths_and_backend_support_rocm_venv_layout(self):
+        from mambotts.infra.engine_mgr import (
+            INSTALL_MARKER,
+            detect_engine_backend,
+            engine_paths,
+            is_engine_installed,
+        )
+
+        with tempfile.TemporaryDirectory(prefix="mambo_rocm_paths_") as tmp:
+            gsv = os.path.join(tmp, "GPT-SoVITS")
+            scripts_dir = os.path.join(gsv, "runtime", "Scripts")
+            os.makedirs(scripts_dir, exist_ok=True)
+            with open(os.path.join(gsv, "api.py"), "w", encoding="utf-8") as fh:
+                fh.write("# api\n")
+            venv_py = os.path.join(scripts_dir, "python.exe")
+            with open(venv_py, "wb") as fh:
+                fh.write(b"MZ")
+            with open(os.path.join(gsv, INSTALL_MARKER), "w", encoding="utf-8") as fh:
+                fh.write("installed_at=2026-12-14\npackage=amd_rocm\nbackend=rocm\n")
+
+            paths = engine_paths(tmp)
+            self.assertEqual(os.path.normcase(paths["python_exe"]), os.path.normcase(venv_py))
+            self.assertTrue(is_engine_installed(tmp))
+            self.assertTrue(is_engine_installed(tmp, required_pkg="amd_rocm"))
+            self.assertEqual(detect_engine_backend(tmp), "rocm")
+
+    def test_gsv_client_disconnect_classifies_rocm_hip_error(self):
+        from unittest import mock
+        import requests
+        from mambotts.infra.engine_mgr import engine_log_path
+
+        with tempfile.TemporaryDirectory(prefix="mambo_rocm_oom_") as tmp:
+            os.makedirs(os.path.join(tmp, "models"), exist_ok=True)
+            log_path = engine_log_path(tmp)
+            with open(log_path, "w", encoding="utf-8") as fh:
+                fh.write("RuntimeError: HIP error: out of memory (ROCm)\n")
+            client = TTSClient(api_url="http://127.0.0.1:9880", project_dir=tmp)
+            preset = VoicePreset("mambo:default", "mambo", "default", "", "t", "zh", "", "")
+            resp = mock.MagicMock()
+            resp.__enter__.return_value = resp
+            resp.status_code = 200
+            resp.iter_content.side_effect = requests.exceptions.ChunkedEncodingError("break")
+            with (
+                mock.patch.object(client, "is_api_running", return_value=True),
+                mock.patch.object(client._session, "post", return_value=resp),
+            ):
+                ok, msg = client.synthesize_clause("测试", os.path.join(tmp, "out.wav"), preset)
+            self.assertFalse(ok)
+            self.assertIn("ROCm OOM", msg)
+
+    def test_patch_gsv_perf_optimizations_idempotent_and_valid_python(self):
+        from mambotts.infra.installer import _patch_gsv_perf_optimizations
+
+        with tempfile.TemporaryDirectory(prefix="mambo_perf_patch_") as tmp:
+            dit_dir = os.path.join(tmp, "GPT_SoVITS", "f5_tts", "model", "backbones")
+            t2s_dir = os.path.join(tmp, "GPT_SoVITS", "AR", "models")
+            os.makedirs(dit_dir, exist_ok=True)
+            os.makedirs(t2s_dir, exist_ok=True)
+
+            dit_path = os.path.join(dit_dir, "dit.py")
+            with open(dit_path, "w", encoding="utf-8") as fh:
+                fh.write(
+                    "class DiT:\n"
+                    "    def prepare_static_cache(self, cond, x_lens, seq_len):\n"
+                    "        return {\n"
+                    '            "mask": sequence_mask(x_lens, max_length=seq_len).to(cond.device),\n'
+                    "        }\n"
+                    "    def trunk(self, x, x_lens, static_cache=None):\n"
+                    '        mask = (static_cache["mask"] if static_cache is not None\n'
+                    '                else sequence_mask(x_lens, max_length=x.size(1)).to(x.device))\n'
+                    "        return mask\n"
+                )
+
+            t2s_path = os.path.join(t2s_dir, "t2s_model.py")
+            with open(t2s_path, "w", encoding="utf-8") as fh:
+                fh.write(
+                    "class Text2SemanticDecoder:\n"
+                    "    def infer_panel_naive(\n"
+                    "        self,\n"
+                    "        x: torch.LongTensor,  #####全部文本token\n"
+                    "        x_lens: torch.LongTensor,\n"
+                    "        prompts: torch.LongTensor,  ####参考音频token\n"
+                    "        bert_feature: torch.LongTensor,\n"
+                    "        top_k: int = -100,\n"
+                    "        top_p: int = 100,\n"
+                    "        early_stop_num: int = -1,\n"
+                    "        temperature: float = 1.0,\n"
+                    "        repetition_penalty: float = 1.35,\n"
+                    "        streaming_mode: bool = False,\n"
+                    "        chunk_length: int = 24,\n"
+                    "        **kwargs,\n"
+                    "    ):\n"
+                    "        yield prompts, 0\n"
+                )
+
+            _patch_gsv_perf_optimizations(tmp)
+            _patch_gsv_perf_optimizations(tmp)  # idempotent
+
+            with open(dit_path, "r", encoding="utf-8") as fh:
+                dit_src = fh.read()
+            compile(dit_src, dit_path, "exec")
+            self.assertEqual(dit_src.count("_mambo_dit_nomask"), 2)
+
+            with open(t2s_path, "r", encoding="utf-8") as fh:
+                t2s_src = fh.read()
+            compile(t2s_src, t2s_path, "exec")
+            self.assertEqual(t2s_src.count("def _mambo_fast_infer_panel"), 1)
+
+    def test_engine_supervisor_rocm_enables_aotriton_and_fast_miopen(self):
+        from unittest import mock
+        from mambotts.infra import engine_mgr
+
+        with tempfile.TemporaryDirectory(prefix="mambo_rocm_env_") as tmp:
+            fake_paths = {
+                "base_dir": tmp,
+                "gsv_dir": tmp,
+                "models_dir": os.path.join(tmp, "models"),
+                "python_exe": sys.executable,
+                "api_py": os.path.join(tmp, "api.py"),
+                "sovits": os.path.join(tmp, "models", "m.pth"),
+                "gpt": os.path.join(tmp, "models", "m.ckpt"),
+                "ref_wav": os.path.join(tmp, "models", "refer.wav"),
+            }
+            os.makedirs(fake_paths["models_dir"], exist_ok=True)
+            for p in (fake_paths["api_py"], fake_paths["sovits"], fake_paths["gpt"], fake_paths["ref_wav"]):
+                with open(p, "wb") as fh:
+                    fh.write(b"x")
+            sup = engine_mgr.EngineSupervisor(base_dir=tmp)
+            proc = mock.Mock(pid=12345)
+            proc.poll.return_value = None
+            proc.stdout = mock.MagicMock()
+            proc.stdout.__iter__.return_value = iter(())
+            with (
+                mock.patch("mambotts.infra.engine_mgr.engine_paths", return_value=fake_paths),
+                mock.patch("mambotts.infra.engine_mgr.detect_engine_backend", return_value="rocm"),
+                mock.patch("mambotts.infra.engine_mgr.port_in_use", return_value=False),
+                mock.patch("mambotts.infra.engine_mgr.bind_process_to_job_object", return_value=None),
+                mock.patch("mambotts.infra.engine_mgr.subprocess.Popen", return_value=proc) as popen_mock,
+            ):
+                ok, _msg = sup.start("http://127.0.0.1:19885", bind_job_object=True)
+            self.assertTrue(ok)
+            env_passed = popen_mock.call_args.kwargs["env"]
+            self.assertEqual(env_passed.get("MIOPEN_FIND_MODE"), "FAST")
+            self.assertEqual(env_passed.get("TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL"), "1")
+            sup._stop_locked()
+
+    def test_mambotts_bat_has_valid_cmd_syntax_and_crlf(self):
+        from mambotts import PROJECT_ROOT
+
+        bat_path = os.path.join(PROJECT_ROOT, "MamboTTS.bat")
+        with open(bat_path, "rb") as fh:
+            raw = fh.read()
+        self.assertNotIn(b"\n", raw.replace(b"\r\n", b""), "MamboTTS.bat must use CRLF line endings")
+        text = raw.decode("ascii")
+        # Ensure no unescaped nested ')' inside parenthesized if-blocks (causes cmd rc=255).
+        in_block = False
+        for lineno, line in enumerate(text.splitlines(), 1):
+            stripped = line.strip()
+            if stripped.lower().startswith("rem ") or stripped.lower() == "rem":
+                continue
+            if not in_block:
+                if stripped.endswith("("):
+                    in_block = True
+            else:
+                if stripped == ")" or stripped.startswith(") else ("):
+                    if stripped == ")":
+                        in_block = False
+                    continue
+                self.assertNotIn(
+                    ")",
+                    stripped,
+                    f"Unescaped ')' inside cmd block at MamboTTS.bat:{lineno}: {stripped}",
+                )
 
 
 if __name__ == "__main__":

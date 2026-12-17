@@ -174,6 +174,44 @@ def _engine_default_ref_text(ref_wav_path: str) -> str:
     return builtin_ref_text(os.path.dirname(ref_wav_path))
 
 
+def _resolve_engine_python(gsv_dir: str) -> str:
+    """Resolve the engine Python executable for both embedded and venv layouts.
+
+    NVIDIA portable bundles place ``python.exe`` directly under ``runtime/``,
+    while ROCm Python 3.12 virtualenvs place it under ``runtime/Scripts/``.
+    """
+    embedded = os.path.join(gsv_dir, "runtime", "python.exe")
+    if os.path.isfile(embedded):
+        return embedded
+    venv_py = os.path.join(gsv_dir, "runtime", "Scripts", "python.exe")
+    if os.path.isfile(venv_py):
+        return venv_py
+    return embedded
+
+
+def detect_engine_backend(base_dir: str = PROJECT_ROOT) -> str:
+    """Detect whether the installed local engine uses ``'rocm'`` or ``'cuda'``."""
+    base_dir = base_dir or PROJECT_ROOT
+    gsv_dir = os.path.join(base_dir, "GPT-SoVITS")
+    marker_path = os.path.join(gsv_dir, INSTALL_MARKER)
+    try:
+        with open(marker_path, "r", encoding="utf-8", errors="replace") as f:
+            for line in f:
+                stripped = line.strip()
+                if stripped.startswith("backend="):
+                    val = stripped[len("backend="):].strip().lower()
+                    if val in ("rocm", "cuda", "cpu"):
+                        return val
+                if stripped.startswith("package=") and "rocm" in stripped.lower():
+                    return "rocm"
+    except OSError:
+        pass
+    rocm_sdk_dir = os.path.join(gsv_dir, "runtime", "Lib", "site-packages", "_rocm_sdk_core")
+    if os.path.isdir(rocm_sdk_dir):
+        return "rocm"
+    return "cuda"
+
+
 def engine_paths(base_dir: str = PROJECT_ROOT) -> dict[str, str]:
     """集中返回引擎与模型文件路径；installer 生成 go-api-mambo.bat 时复用
     同一清单，消灭「模型改名要改多处」的隐患。"""
@@ -184,7 +222,7 @@ def engine_paths(base_dir: str = PROJECT_ROOT) -> dict[str, str]:
         "base_dir": base_dir,
         "gsv_dir": gsv_dir,
         "models_dir": models_dir,
-        "python_exe": os.path.join(gsv_dir, "runtime", "python.exe"),
+        "python_exe": _resolve_engine_python(gsv_dir),
         "api_py": os.path.join(gsv_dir, "api.py"),
         "sovits": os.path.join(models_dir, SOVITS_MODEL),
         "gpt": os.path.join(models_dir, GPT_MODEL),
@@ -544,6 +582,7 @@ class EngineSupervisor:
             return False, f"探测引擎端口失败：{exc}"
 
         p = engine_paths(self.base_dir)
+        backend = detect_engine_backend(self.base_dir)
         cmd = [
             p["python_exe"], "-u", p["api_py"],
             "-a", host, "-p", str(port),
@@ -557,6 +596,24 @@ class EngineSupervisor:
                "PYTHONIOENCODING": "utf-8",
                "PYTHONUNBUFFERED": "1",
                "TQDM_DISABLE": "1"}
+        if backend == "rocm":
+            runtime_dir = os.path.join(p["gsv_dir"], "runtime")
+            extra_paths = [
+                os.path.join(runtime_dir, "Scripts"),
+                runtime_dir,
+                os.path.join(runtime_dir, "Lib", "site-packages", "_rocm_sdk_core", "bin"),
+                os.path.join(runtime_dir, "Lib", "site-packages", "_rocm_sdk_libraries_custom", "bin"),
+            ]
+            existing_extra = [d for d in extra_paths if os.path.isdir(d)]
+            if existing_extra:
+                env["PATH"] = os.pathsep.join(existing_extra) + os.pathsep + env.get("PATH", "")
+            env.setdefault("MIOPEN_FIND_MODE", "FAST")
+            # Unlock AOTriton Flash/Efficient SDPA on RDNA 3 / 3.5 (gfx110x/115x/120x):
+            # ~10x faster attention in DiT CFM and T2S vs fallback math SDPA.
+            env.setdefault("TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL", "1")
+            nltk_dir = os.path.join(runtime_dir, "nltk_data")
+            if os.path.isdir(nltk_dir):
+                env.setdefault("NLTK_DATA", nltk_dir)
         creation_flags = 0
         if sys.platform == "win32":
             # 不弹黑窗 + 新进程组（便于按树回收）

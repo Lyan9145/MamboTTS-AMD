@@ -8,7 +8,7 @@
 
 <p>
   <img src="https://img.shields.io/badge/Windows-10%2F11_x64-1C1917?style=flat-square" alt="Windows" />
-  <img src="https://img.shields.io/badge/GPU-NVIDIA_CUDA-1C1917?style=flat-square" alt="NVIDIA CUDA" />
+  <img src="https://img.shields.io/badge/GPU-AMD_ROCm_%7C_NVIDIA_CUDA-1C1917?style=flat-square" alt="AMD ROCm & NVIDIA CUDA" />
   <img src="https://img.shields.io/badge/Engine-GPT--SoVITS_v5-1C1917?style=flat-square" alt="GPT-SoVITS v5" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-1C1917?style=flat-square" alt="MIT License" /></a>
 </p>
@@ -28,7 +28,7 @@
 
 </div>
 
-Desktop voice synthesis workstation and headless CLI powered by `GPT-SoVITS v5`. Ships with a ready-to-use default voice preset and bundled portable runtime — generate offline speech and time-aligned `.srt` subtitles directly on your NVIDIA GPU without manual Python setup.
+Desktop voice synthesis workstation and headless CLI powered by `GPT-SoVITS v5`. Ships with a ready-to-use default voice preset and supports both **AMD ROCm 7.2.1** (Radeon RX 7000/9000 dGPUs and Ryzen AI iGPUs such as Radeon 880M/890M/8060S) and **NVIDIA CUDA** GPUs — generate offline speech and time-aligned `.srt` subtitles locally.
 
 ## Screenshots
 
@@ -49,7 +49,7 @@ Desktop voice synthesis workstation and headless CLI powered by `GPT-SoVITS v5`.
 - **Natural punctuation phrasing**: Control pauses and breathing with standard punctuation and line breaks — no inline markup tags needed. Long or unpunctuated scripts are split automatically.
 - **Audio + `.srt` subtitle export**: Export timeline-aligned `.srt` subtitles alongside WAV output, with built-in silence trimming and loudness normalization ready for video editing.
 - **Built-in audition & history**: Continuously adjustable playback speed (`0.10x – 3.00x`), seekable preview bar, and automatic archival of the 50 most recent generations for replay or export.
-- **Guided offline engine setup**: Automatically detects NVIDIA RTX 50-series or general CUDA GPUs, benchmarks multiple download mirrors, verifies checksums, and supports resumable downloads. Once installed, daily synthesis runs completely offline.
+- **Guided offline engine setup**: Automatically detects **AMD Radeon / Ryzen AI iGPUs (ROCm 7.2.1)**, NVIDIA RTX 50-series, or general CUDA GPUs, benchmarks multiple download mirrors, verifies checksums, and supports resumable downloads. Once installed, daily synthesis runs completely offline.
 - **Headless CLI automation**: `synth`, `batch`, and `engine` subcommands make it straightforward to script long-form batch jobs with per-clause WAV slices and `manifest.json` output.
 
 ## Quick Start
@@ -89,8 +89,8 @@ Desktop voice synthesis workstation and headless CLI powered by `GPT-SoVITS v5`.
 | Component | Requirement |
 | --- | --- |
 | OS | Windows 10 / 11 (64-bit) |
-| GPU | NVIDIA GPU (≥ 6 GB VRAM recommended; supports RTX 50-series and general CUDA builds) |
-| Disk Space | 36–40 GiB free space recommended for engine download & extraction |
+| GPU | AMD Radeon RX 7000/9000 dGPU or Ryzen AI iGPU (Radeon 880M/890M/8060S, native Windows ROCm 7.2.1 with Python 3.12 & HIP-capable Adrenalin driver); or NVIDIA GPU (≥ 6 GB VRAM recommended; RTX 50-series & general CUDA) |
+| Disk Space | 18–22 GiB recommended for AMD ROCm deployment; 36–40 GiB for NVIDIA portable bundle |
 | Network | Required for first-time engine setup only; synthesis runs 100% offline |
 
 ## CLI Usage
@@ -113,7 +113,7 @@ python -m mambotts engine install --gpu auto
 
 - **Common options** (`synth` / `batch`): `--speed`, `--srt`, `--no-trim`, `--no-normalize`, `--no-cache`, `--api-url`, `--auto-start-engine`, `--json`
 - **`batch` options**: `--out-dir <dir>`, `--manifest [path]` (defaults to `<out-dir>\manifest.json`)
-- **`engine install`**: `--gpu {auto,nvidia50,general}` (`auto` detects GPU architecture)
+- **`engine install`**: `--gpu {auto,amd_rocm,nvidia50,general}` (`auto` detects NVIDIA or AMD ROCm GPU architecture)
 - **Exit codes**: `0` Success · `1` Runtime error · `2` Invalid arguments · `3` Engine offline
 
 ## FAQ
@@ -122,7 +122,7 @@ python -m mambotts engine install --gpu auto
 Click **Copy Link** (`复制链接`) in the setup wizard, download the `.7z` archive manually via your browser or download manager into `engine_temp/`, then click **Start Download & Install** (`开始下载并安装`) to verify and extract offline. You can also add custom `{file}` URL templates in `mirrors.txt`.
 
 **Q: How do I troubleshoot `Response ended prematurely` or aborted jobs?**  
-This usually happens when an input segment exceeds model limits or the GPU runs out of VRAM (CUDA OOM). Click **Log File** (`日志文件`) in the studio log strip to inspect `engine.log`, break long sentences with punctuation, or restart the engine.
+This usually happens when an input segment exceeds model limits or the GPU runs out of VRAM (CUDA/ROCm OOM). Click **Log File** (`日志文件`) in the studio log strip to inspect `engine.log`, break long sentences with punctuation, or restart the engine.
 
 **Q: How do I connect a self-hosted engine or stop a leftover process on port 9880?**  
 Open **Settings** (`设置`) in the top-right bar to customize the engine API URL (`api_url` in `config.json`, default `http://127.0.0.1:9880`). Closing the GUI automatically stops its managed engine; background instances started via `engine start` can be stopped with `python -m mambotts engine stop`.

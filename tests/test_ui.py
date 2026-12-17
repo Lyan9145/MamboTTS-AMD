@@ -1372,5 +1372,31 @@ class TestProposalCLayoutContracts(UIBaseCase):
             window._synth_worker = None
 
 
+    def test_setup_view_selects_amd_rocm_when_detected(self) -> None:
+        import collections
+
+        Usage = collections.namedtuple("usage", ["total", "used", "free"])
+        with (
+            tempfile.TemporaryDirectory(prefix="mambo_amd_ui_") as tmp,
+            mock.patch("mambotts.ui.setup_view.detect_gpu_type", return_value="amd_rocm"),
+            mock.patch("mambotts.ui.setup_view.shutil.disk_usage", return_value=Usage(200 << 30, 0, 100 << 30)),
+        ):
+            view = EmbeddedSetupView(base_dir=tmp)
+            try:
+                self.assertEqual(view._selected_gpu, "amd_rocm")
+                self.assertIn("amd_rocm", view._gpu_cards)
+                self.assertTrue(view._radios["amd_rocm"].isChecked())
+                with (
+                    mock.patch.object(view, "_ask_continue_without_nvidia") as ask,
+                    mock.patch("mambotts.ui.setup_view.SetupWorker.start") as worker_start,
+                ):
+                    view._on_start()
+                ask.assert_not_called()
+                worker_start.assert_called_once()
+            finally:
+                view.cancel_and_cleanup()
+                view.deleteLater()
+
+
 if __name__ == "__main__":
     unittest.main()
